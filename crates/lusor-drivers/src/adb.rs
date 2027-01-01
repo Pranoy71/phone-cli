@@ -45,7 +45,8 @@ pub const ANDROID_PERMISSION_PROMPT_PACKAGES: &[&str] = &[
     "com.android.packageinstaller",
 ];
 const MAX_ADB_OUTPUT_BYTES: u64 = 16 * 1024 * 1024;
-const CLEAR_FALLBACK_DEL_COUNT: usize = 200;
+/// Delete presses used to clear a field whose text length cannot be read.
+pub const CLEAR_FALLBACK_DEL_COUNT: usize = 200;
 const MAX_URL_CHARS: usize = 4_096;
 const DEFAULT_SWIPE_AMOUNT: f32 = 0.55;
 const DEFAULT_SWIPE_DURATION_MS: u32 = 300;
@@ -1979,6 +1980,21 @@ fn resolve_default_adb_path() -> String {
     }
 }
 
+/// Character count of the focused single-line `EditText` in a `uiautomator` dump, or `None` when it
+/// cannot be trusted (no such node, password, or multi-line text).
+#[must_use]
+pub fn focused_text_len_from_xml(xml: &str) -> Option<usize> {
+    let node = parse_uiautomator_hierarchy(xml, None)
+        .nodes
+        .into_iter()
+        .find(|n| n.flags.focused && n.class_name == "android.widget.EditText")?;
+    if node.flags.password == Some(true) {
+        return None;
+    }
+    let text = node.text.unwrap_or_default();
+    (!text.contains('\n')).then(|| text.chars().count())
+}
+
 /// Fixed-argument wrapper around the local `adb` binary.
 #[derive(Debug, Clone)]
 pub struct AdbClient {
@@ -2638,19 +2654,8 @@ impl AdbClient {
         Ok(())
     }
 
-    /// Character count of the focused single-line `EditText`, or `None` when it cannot be
-    /// trusted (no such node, password, multi-line text, or a failed UI dump).
     fn focused_text_len(&self) -> Option<usize> {
-        let xml = self.dump_ui_xml().ok()?;
-        let node = parse_uiautomator_hierarchy(&xml, None)
-            .nodes
-            .into_iter()
-            .find(|n| n.flags.focused && n.class_name == "android.widget.EditText")?;
-        if node.flags.password == Some(true) {
-            return None;
-        }
-        let text = node.text.unwrap_or_default();
-        (!text.contains('\n')).then(|| text.chars().count())
+        focused_text_len_from_xml(&self.dump_ui_xml().ok()?)
     }
 
     fn type_ascii_chunks(&self, line: &str) -> Result<(), AdbError> {

@@ -30,12 +30,12 @@ use curve25519_dalek::scalar::Scalar;
 use lusor_drivers::adb::{
     android_media_session_dispatch_cmd, android_permission_prompt_type_error,
     classify_android_form_factor, clipboard_unsupported_reason, encode_adb_text_args,
-    is_android_permission_prompt, media_session_dispatch_failed, parse_current_display_size,
-    parse_foreground_activity, parse_foreground_package, parse_pm_path_installed,
-    parse_pm_uninstall_succeeded, parse_soft_keyboard_frame, validate_android_text,
-    validate_open_url, validate_package_name, AdbConnection, AdbDevice, AdbDeviceState, DeviceOs,
-    FormFactor, ANDROID_DISPLAY_SIZE_COMMAND, ANDROID_FOREGROUND_COMMAND,
-    ANDROID_SOFT_KEYBOARD_COMMAND, ASCII_CLIPBOARD_PASTE_MIN_CHARS,
+    focused_text_len_from_xml, is_android_permission_prompt, media_session_dispatch_failed,
+    parse_current_display_size, parse_foreground_activity, parse_foreground_package,
+    parse_pm_path_installed, parse_pm_uninstall_succeeded, parse_soft_keyboard_frame,
+    validate_android_text, validate_open_url, validate_package_name, AdbConnection, AdbDevice,
+    AdbDeviceState, DeviceOs, FormFactor, ANDROID_DISPLAY_SIZE_COMMAND, ANDROID_FOREGROUND_COMMAND,
+    ANDROID_SOFT_KEYBOARD_COMMAND, ASCII_CLIPBOARD_PASTE_MIN_CHARS, CLEAR_FALLBACK_DEL_COUNT,
 };
 use lusor_drivers::interact::{Frame, RawScreen};
 use lusor_drivers::uiautomator::{parse_uiautomator_snapshot, ScreenSize};
@@ -155,8 +155,11 @@ pub const USB_READINESS_PROBE_TIMEOUT: Duration = Duration::from_millis(800);
 const FORM_FACTOR_PROBE_CMD: &str = r#"echo "ch=$(getprop ro.build.characteristics)"; echo "mf=$(getprop ro.product.manufacturer)"; echo "md=$(getprop ro.product.model)"; pm list features 2>/dev/null"#;
 const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
 const KEYCODE_ENTER: u32 = 66;
+const KEYCODE_DEL: u32 = 67;
+const KEYCODE_A: u32 = 29;
 const KEYCODE_V: u32 = 50;
 const KEYCODE_CTRL_LEFT: u32 = 113;
+const KEYCODE_MOVE_END: u32 = 123;
 const KEYCODE_PASTE: u32 = 279;
 const ANDROID_KEYCOMBINATION_MIN_SDK: u32 = 33;
 const INPUT_TEXT_CHUNK_PACING: Duration = Duration::from_millis(50);
@@ -4127,6 +4130,11 @@ impl DirectAdbSession {
             width: 1080,
             height: 2400,
         });
+        let xml = self.dump_ui_xml()?;
+        Ok(parse_uiautomator_snapshot(&xml, Some(size)))
+    }
+
+    fn dump_ui_xml(&mut self) -> Result<String, DirectAdbError> {
         // A failed dump can still exit 0, so remove the last file or `cat` would return an old screen.
         let xml = self.shell(
             "rm -f /sdcard/window_dump.xml; uiautomator dump /sdcard/window_dump.xml && cat /sdcard/window_dump.xml",
@@ -4137,7 +4145,7 @@ impl DirectAdbSession {
                 xml.trim().lines().next().unwrap_or("no output")
             )));
         };
-        Ok(parse_uiautomator_snapshot(&xml[xml_start..], Some(size)))
+        Ok(xml[xml_start..].to_string())
     }
 
     fn shell_checked(&mut self, command: &str, label: &str) -> Result<String, DirectAdbError> {
@@ -4350,11 +4358,31 @@ impl DirectAdbSession {
 
     /// Clears the currently focused Android text input.
     ///
+    /// Uses Ctrl+A and delete on Android 13 and newer. Older versions cannot send Ctrl+A with
+    /// `input keycombination`, so this moves to the end and deletes one character at a time.
+    ///
     /// # Errors
     ///
     /// Returns [`DirectAdbError`] on shell failure.
     pub fn clear_focused(&mut self) -> Result<(), DirectAdbError> {
-        let _ = self.shell("input keycombination 113 29 && input keyevent 67")?;
+        let skip_keycombination = self
+            .android_sdk_level()?
+            .is_some_and(|sdk| sdk < ANDROID_KEYCOMBINATION_MIN_SDK);
+        if !skip_keycombination && self.ctrl_combination(KEYCODE_A)? {
+            return self.keyevent(KEYCODE_DEL);
+        }
+        let del_count = self
+            .dump_ui_xml()
+            .ok()
+            .and_then(|xml| focused_text_len_from_xml(&xml))
+            .unwrap_or(CLEAR_FALLBACK_DEL_COUNT)
+            .min(CLEAR_FALLBACK_DEL_COUNT);
+        if del_count == 0 {
+            return Ok(());
+        }
+        self.keyevent(KEYCODE_MOVE_END)?;
+        let dels = vec![KEYCODE_DEL.to_string(); del_count].join(" ");
+        self.shell_checked(&format!("input keyevent {dels}"), "shell input keyevent")?;
         Ok(())
     }
 
@@ -5606,6 +5634,67 @@ mod tests {
             let dest = srv.join().expect("server join");
             assert_eq!(dest, "shell:getprop ro.product.model");
         }
+    }
+
+    fn clear_focused_calls(sdk: &'static str, field: &'static str) -> Vec<String> {
+        let calls = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let calls_c = Arc::clone(&calls);
+        let (mut session, server) = super::test_support::mock_shell_session(
+            "DIRECT",
+            move |dest| {
+                calls_c.lock().expect("calls").push(dest.to_string());
+                if dest == "shell:getprop ro.build.version.sdk" {
+                    Some(format!("{sdk}\n").into_bytes())
+                } else if dest.contains("uiautomator dump") {
+                    Some(
+                        format!(r#"<hierarchy rotation="0"><node class="android.widget.EditText" {field} focused="true" enabled="true" bounds="[0,0][100,100]" /></hierarchy>"#)
+                            .into_bytes(),
+                    )
+                } else {
+                    Some(Vec::new())
+                }
+            },
+        );
+        session.clear_focused().expect("clear focused");
+        drop(session);
+        server.join().expect("mock phone");
+        let calls = calls.lock().expect("calls").clone();
+        calls
+    }
+
+    #[test]
+    fn direct_adb_clear_deletes_the_old_text_before_android_13() {
+        for (sdk, field, expected) in [
+            ("26", r#"text="50""#, 2),
+            ("32", r#"text="""#, 0),
+            ("32", r#"text="" password="true""#, CLEAR_FALLBACK_DEL_COUNT),
+        ] {
+            let calls = clear_focused_calls(sdk, field);
+            assert!(
+                !calls.iter().any(|c| c.contains("keycombination")),
+                "API {sdk} cannot send Ctrl+A: {calls:?}"
+            );
+            let moved_to_end = calls.iter().any(|c| c == "shell:input keyevent 123");
+            assert_eq!(moved_to_end, expected > 0, "{calls:?}");
+            let dels = calls
+                .iter()
+                .flat_map(|c| c.split_whitespace())
+                .filter(|tok| *tok == "67")
+                .count();
+            assert_eq!(dels, expected, "API {sdk} {field}: {calls:?}");
+        }
+    }
+
+    #[test]
+    fn direct_adb_clear_selects_all_on_android_13() {
+        assert_eq!(
+            clear_focused_calls("33", r#"text="50""#),
+            [
+                "shell:getprop ro.build.version.sdk",
+                "shell:input keycombination 113 29",
+                "shell:input keyevent 67",
+            ]
+        );
     }
 
     #[test]
