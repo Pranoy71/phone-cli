@@ -6,8 +6,8 @@
 use std::fmt::Write as _;
 
 use lusor_drivers::adb::{
-    adb_recovery_steps, classify_apple_device, find_adb_executable, AdbClient, AdbError, DeviceOs,
-    FormFactor,
+    adb_recovery_steps, classify_apple_device, find_adb_executable, find_adb_outside_path,
+    AdbClient, AdbError, DeviceOs, FormFactor,
 };
 use lusor_drivers::wda::WdaStatus;
 use lusor_ios_native::same_udid;
@@ -356,6 +356,10 @@ fn run_android_checks(global: &GlobalOptions) -> (bool, Vec<DoctorCheck>, serde_
         let (ready, direct_checks) = build_direct_adb_active_checks(adb_on_path, &direct_report);
         checks.extend(direct_checks);
         return (ready, checks, direct_meta);
+    }
+
+    if let Some(path) = find_adb_outside_path() {
+        checks.push(build_adb_outside_path_check(&path));
     }
 
     let (ready, mut adb_checks) = match AdbClient::global().list_devices_detailed() {
@@ -1222,6 +1226,20 @@ fn build_direct_adb_fallback_checks(direct_report: &DirectAdbDoctorReport) -> Ve
     checks
 }
 
+fn build_adb_outside_path_check(adb: &std::path::Path) -> DoctorCheck {
+    DoctorCheck {
+        id: "android.adb".to_string(),
+        status: CheckStatus::Ok,
+        detail: format!("using adb at {} (not on PATH)", adb.display()),
+        fix: adb.parent().map(|dir| {
+            format!(
+                "Optional: add {} to PATH to run `adb` directly.",
+                dir.display()
+            )
+        }),
+    }
+}
+
 fn build_direct_adb_active_checks(
     adb_on_path: bool,
     direct_report: &DirectAdbDoctorReport,
@@ -1316,6 +1334,19 @@ fn build_direct_adb_active_checks(
 mod tests {
     use super::*;
     use crate::direct_adb::{probe_adb_key_storage, DirectUsbAdbDevice};
+
+    #[test]
+    fn doctor_names_adb_found_outside_path_and_the_folder_to_add() {
+        let dir = std::path::Path::new("sdk").join("platform-tools");
+        let adb = dir.join("adb");
+        let check = build_adb_outside_path_check(&adb);
+        assert_eq!(check.id, "android.adb");
+        assert_eq!(check.status, CheckStatus::Ok);
+        assert!(check.detail.contains(&adb.display().to_string()));
+        assert!(check.detail.contains("not on PATH"));
+        let fix = check.fix.expect("names the folder to add");
+        assert!(fix.contains(&format!("add {} to PATH", dir.display())));
+    }
 
     #[test]
     fn doctor_reports_detected_usb_interface_without_claiming_authorized_or_ready() {

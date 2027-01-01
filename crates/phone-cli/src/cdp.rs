@@ -8,7 +8,7 @@ use std::process::Command;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use lusor_drivers::adb::{AdbClient, AdbError};
+use lusor_drivers::adb::{resolve_default_adb_path, AdbClient, AdbError};
 use lusor_ios_native::same_udid;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -623,7 +623,7 @@ fn forward_android_devtools(
 }
 
 fn discover_webview_devtools_socket(serial: Option<&str>) -> Option<String> {
-    let mut cmd = Command::new("adb");
+    let mut cmd = Command::new(resolve_default_adb_path());
     if let Some(s) = serial {
         cmd.args(["-s", s]);
     }

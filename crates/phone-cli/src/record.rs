@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use lusor_drivers::adb::find_adb_executable;
 use lusor_drivers::interact::{InteractElement, SnapshotScreen};
 use lusor_format::{trim_js_whitespace, Platform};
 use serde::{Deserialize, Serialize};
@@ -1734,6 +1735,7 @@ fn resolve_tool(name: &str, resolution: &ToolResolution) -> Option<PathBuf> {
     match resolution {
         ToolResolution::Unavailable => None,
         ToolResolution::Explicit(path) => is_executable_file(path).then(|| path.clone()),
+        ToolResolution::AutoPath if name == "adb" => find_adb_executable(),
         ToolResolution::AutoPath => find_executable_on_path(name),
     }
 }

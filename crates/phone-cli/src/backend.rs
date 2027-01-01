@@ -6714,7 +6714,7 @@ fn write_png_file(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
 }
 
 fn adb_screencap(serial: &str) -> Result<Vec<u8>, CliError> {
-    let out = Command::new("adb")
+    let out = Command::new(lusor_drivers::adb::resolve_default_adb_path())
         .args(["-s", serial, "exec-out", "screencap", "-p"])
         .output()
         .map_err(|err| {
@@ -6774,7 +6774,7 @@ pub(crate) fn adb_open_url_args(serial: Option<&str>, url: &str) -> Result<Vec<S
 
 fn adb_open_url(serial: Option<&str>, url: &str) -> Result<(), String> {
     let args = adb_open_url_args(serial, url)?;
-    let out = Command::new("adb")
+    let out = Command::new(lusor_drivers::adb::resolve_default_adb_path())
         .args(&args)
         .output()
         .map_err(|err| format!("failed to run adb am start: {err}"))?;

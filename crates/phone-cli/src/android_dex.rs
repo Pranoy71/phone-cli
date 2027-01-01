@@ -21,7 +21,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use lusor_drivers::adb::validate_android_text;
+use lusor_drivers::adb::{resolve_default_adb_path, validate_android_text};
 use lusor_drivers::humanize::{
     SwipeCatchOpts, MAX_DEX_HUMANIZED_TYPE_CHARS, SWIPE_CATCH_MAX_AFTER_MS,
     SWIPE_CATCH_MAX_DURATION_MS, SWIPE_CATCH_MAX_HOLD_MS, SWIPE_CATCH_MIN_HOLD_MS,
@@ -760,7 +760,7 @@ impl AdbForwardTransport {
         let remote_cmd = format!(
             "CLASSPATH={DEVICE_DEX_PATH} /system/bin/app_process /system/bin com.lusor.agent.LocalMain --serve --socket {socket_name} --idle-secs {idle_secs} --client-timeout-ms {client_timeout_ms}"
         );
-        let mut child = Command::new("adb")
+        let mut child = Command::new(resolve_default_adb_path())
             .args(["-s", serial, "shell", &remote_cmd])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -907,7 +907,7 @@ impl StdioDexTransport {
         let remote_cmd = format!(
             "CLASSPATH={DEVICE_DEX_PATH} /system/bin/app_process /system/bin com.lusor.agent.LocalMain --serve --stdio"
         );
-        let mut child = Command::new("adb")
+        let mut child = Command::new(resolve_default_adb_path())
             .args(["-s", serial, "shell", &remote_cmd])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -2323,7 +2323,7 @@ fn remove_adb_forward(serial: &str, port: u16) -> Result<(), AndroidDexError> {
 }
 
 fn run_adb_bounded(args: &[&str], timeout: Duration) -> Result<Output, AndroidDexError> {
-    let mut child = Command::new("adb")
+    let mut child = Command::new(resolve_default_adb_path())
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
