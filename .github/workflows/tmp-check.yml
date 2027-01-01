@@ -1,0 +1,47 @@
+name: tmp-check
+on:
+  push:
+    branches: ["tmp/**"]
+permissions:
+  contents: read
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with: { toolchain: "1.94.1", components: "rustfmt, clippy" }
+      - run: cargo fmt --all -- --check
+        working-directory: crates
+      - if: always()
+        run: cargo clippy -p phone-cli --all-targets -- -D warnings
+        working-directory: crates
+  test-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with: { toolchain: "1.94.1" }
+      - run: cargo test -p phone-cli -p lusor-format -p lusor-drivers --no-fail-fast
+        working-directory: crates
+  test-drivers:
+    strategy:
+      fail-fast: false
+      matrix: { os: [windows-latest, macos-latest] }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with: { toolchain: "1.94.1" }
+      - run: cargo test -p lusor-drivers --lib --no-fail-fast
+        working-directory: crates
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with: { toolchain: "1.94.1" }
+      - run: cargo build --release -p phone-cli --bin phone
+        working-directory: crates
+      - uses: actions/upload-artifact@v4
+        with: { name: phone-windows, path: crates/target/release/phone.exe, retention-days: 3 }
